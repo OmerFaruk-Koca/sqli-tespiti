@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL Injection Tespiti</title>
+<style>
+  :root { --mavi: #0072B2; --turuncu: #E69F00; --kirmizi: #B83A00; --yazi: #1b2a38; --cizgi: #d5dde5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #f3f6f9; color: var(--yazi); }
+  header { background: #12263a; color: #fff; padding: 16px 24px; }
+  h1 { font-size: 22px; margin: 0 0 12px; }
+  h2 { margin-top: 0; }
+  nav { display: flex; gap: 8px; flex-wrap: wrap; }
+  nav button { background: transparent; color: #fff; border: 1px solid #5b7186; }
+  nav button.aktif { background: #fff; color: #12263a; }
+  main { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+  section { display: none; background: #fff; border: 1px solid var(--cizgi); border-radius: 10px; padding: 24px; }
+  section.aktif { display: block; }
+  button { padding: 10px 16px; border: 0; border-radius: 6px; background: var(--mavi); color: #fff; font-size: 15px; cursor: pointer; }
+  textarea, input, select { font-size: 16px; padding: 10px; border: 2px solid #9fb0c0; border-radius: 6px; }
+  textarea { width: 100%; height: 130px; font-family: Consolas, monospace; }
+  .kutu { margin: 14px 0; padding: 14px; border-left: 6px solid var(--mavi); background: #e8f3fa; border-radius: 6px; }
+  .supheli { border-color: var(--turuncu); background: #fff5dc; }
+  .tehlikeli { border-color: var(--kirmizi); background: #fdeae2; }
+  textarea.supheli { background: #fff; }
+  textarea.tehlikeli { background: #fff; animation: titre .35s; }
+  @keyframes titre { 25% { transform: translateX(-6px); } 50% { transform: translateX(6px); } 75% { transform: translateX(-4px); } }
+  .kartlar { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .kart { border: 1px solid var(--cizgi); border-radius: 8px; padding: 14px; }
+  .kart b { display: block; font-size: 24px; margin-top: 4px; }
+  code { font-family: Consolas, monospace; background: #edf1f5; padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .tablo { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; }
+  th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--cizgi); }
+  tr.en-iyi { background: #e8f3fa; font-weight: bold; }
+  .filtre { display: flex; gap: 10px; flex-wrap: wrap; }
+  .filtre input { flex: 1; min-width: 200px; }
+  .sil { background: var(--kirmizi); }
+  svg { width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛡️ SQL Injection Tespiti</h1>
+  <nav>
+    <button data-ekran="girdi" class="aktif">Girdi Analiz</button>
+    <button data-ekran="sonuc">Analiz Sonuç</button>
+    <button data-ekran="model">Model Performans</button>
+    <button data-ekran="gecmis">Analiz Geçmişi</button>
+  </nav>
+</header>
+<main>
+  <section id="girdi" class="aktif">
+    <h2>Sorgu gir</h2>
+    <textarea id="sorgu" maxlength="5000" aria-label="Sorgu" placeholder="Örnek: ' OR 1=1 --"></textarea>
+    <div id="anlik" class="kutu" aria-live="polite">Yazmaya başla, anlık kontrol burada görünecek.</div>
+    <button id="analizBtn">Analiz Et</button>
+  </section>
+
+  <section id="sonuc">
+    <h2>Analiz sonucu</h2>
+    <div id="sonucIcerik">Henüz analiz yapılmadı.</div>
+  </section>
+
+  <section id="model">
+    <h2>Model performansı</h2>
+    <div id="modelIcerik"></div>
+  </section>
+
+  <section id="gecmis">
+    <h2>Analiz geçmişi</h2>
+    <div class="filtre">
+      <input id="ara" aria-label="Ara" placeholder="Sorgularda ara">
+      <select id="tur" aria-label="Sonuç türü">
+        <option value="hepsi">Hepsi</option>
+        <option value="saldiri">Saldırı</option>
+        <option value="normal">Normal</option>
+      </select>
+      <button id="temizle" class="sil">Geçmişi Temizle</button>
+    </div>
+    <div id="gecmisIcerik" class="tablo"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// Kullanıcı metnini güvenli göster (HTML olarak çalışmasın)
+const guvenli = m => String(m).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+
+async function istek(yol, method = "GET", veri) {
+  const c = await fetch("/api/" + yol, {
+    method, headers: { "Content-Type": "application/json" }, body: veri && JSON.stringify(veri)
+  });
+  if (!c.ok) throw new Error("Sunucu hatası: " + c.status);
+  return c.json();
+}
+
+function ekranAc(ad) {
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("aktif", s.id === ad));
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("aktif", b.dataset.ekran === ad));
+  if (ad === "model") modelGoster().catch(e => $("modelIcerik").textContent = e.message);
+  if (ad === "gecmis") gecmisYukle().catch(e => $("gecmisIcerik").textContent = e.message);
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => ekranAc(b.dataset.ekran));
+
+// 1) Yazarken anlık kontrol
+let sayac;
+$("sorgu").oninput = () => {
+  clearTimeout(sayac);
+  sayac = setTimeout(anlikKontrol, 300);
+};
+async function anlikKontrol() {
+  const sorgu = $("sorgu").value;
+  let sinif = "", mesaj = "Yazmaya başla, anlık kontrol burada görünecek.";
+  if (sorgu.trim()) {
+    try {
+      const r = await istek("on-kontrol", "POST", { sorgu });
+      if (sorgu !== $("sorgu").value) return;
+      const adlar = r.unsurlar.map(u => u.ad).join(", ");
+      if (r.seviye === "tehlikeli") { sinif = "tehlikeli"; mesaj = "🚨 Tehlikeli: " + adlar; }
+      else if (r.seviye === "supheli") { sinif = "supheli"; mesaj = "⚠️ Şüpheli: " + adlar; }
+      else mesaj = "✅ Şüpheli bir kalıp görünmüyor.";
+    } catch (e) { mesaj = e.message; }
+  }
+  $("anlik").className = "kutu " + sinif;
+  $("anlik").textContent = mesaj;
+  $("sorgu").className = sinif;
+}
+
+// 2) Tam analiz ve sonuç ekranı
+$("analizBtn").onclick = async () => {
+  const sorgu = $("sorgu").value;
+  if (!sorgu.trim()) { $("anlik").textContent = "Önce bir sorgu yaz."; return; }
+  try {
+    const r = await istek("analiz", "POST", { sorgu });
+    const sinif = r.tehlike === "Yüksek" ? "tehlikeli" : r.tehlike === "Orta" ? "supheli" : "";
+    const unsurlar = r.unsurlar.length
+      ? "<ul>" + r.unsurlar.map(u => `<li>${guvenli(u.ad)}: <code>${guvenli(u.parca)}</code></li>`).join("") + "</ul>"
+      : "<p>Şüpheli unsur bulunmadı.</p>";
+    const not = !r.saldiri && r.tehlike === "Orta"
+      ? "<p><b>Dikkat:</b> Model normal dedi ama sorguda güçlü bir şüpheli unsur var.</p>" : "";
+    $("sonucIcerik").innerHTML = `
+      <p>Sorgu: <code>${guvenli(r.sorgu)}</code></p>
+      <div class="kutu ${sinif}">
+        <h3>${r.saldiri ? "🚨 Saldırı var" : "✅ Saldırı yok"}</h3>${not}
+      </div>
+      <div class="kartlar">
+        <div class="kart">Modelin güveni<b>%${r.guven}</b></div>
+        <div class="kart">Tehlike ciddiyeti<b>${r.tehlike}</b></div>
+      </div>
+      <h3>Şüpheli unsurlar</h3>${unsurlar}`;
+    ekranAc("sonuc");
+  } catch (e) { $("anlik").textContent = e.message; }
+};
+
+// 3) Model performans paneli
+async function modelGoster() {
+  const { sonuclar, en_iyi } = await istek("modeller");
+  const olcutler = ["accuracy", "precision", "recall", "f1"];
+  const renkler = ["#0072B2", "#E69F00", "#56B4E9", "#3b3b3b"];
+  const adlar = Object.keys(sonuclar);
+  const satirlar = adlar.map(ad => `<tr class="${ad === en_iyi ? "en-iyi" : ""}"><td>${ad === en_iyi ? "🏆 " : ""}${ad}</td>` +
+    olcutler.map(o => `<td>${sonuclar[ad][o].toFixed(4)}</td>`).join("") + "</tr>").join("");
+
+  // Grafik ekseni 0.80 ile 1.00 arası
+  const y = d => 260 - (Math.max(d, 0.8) - 0.8) / 0.2 * 220;
+  let cizim = "";
+  for (const d of [0.8, 0.85, 0.9, 0.95, 1])
+    cizim += `<line x1="50" x2="790" y1="${y(d)}" y2="${y(d)}" stroke="#d5dde5"/><text x="8" y="${y(d) + 4}" font-size="13">${d.toFixed(2)}</text>`;
+  adlar.forEach((ad, i) => {
+    const x = 70 + i * 245;
+    olcutler.forEach((o, j) => {
+      const d = sonuclar[ad][o];
+      cizim += `<rect x="${x + j * 50}" y="${y(d)}" width="44" height="${260 - y(d)}" fill="${renkler[j]}"/>
+        <text x="${x + j * 50 + 22}" y="${y(d) - 5}" font-size="12" text-anchor="middle">${d.toFixed(3)}</text>`;
+    });
+    cizim += `<text x="${x + 97}" y="282" font-size="15" text-anchor="middle">${ad}</text>`;
+  });
+  olcutler.forEach((o, j) =>
+    cizim += `<rect x="${200 + j * 110}" y="300" width="14" height="14" fill="${renkler[j]}"/><text x="${220 + j * 110}" y="312" font-size="14">${o}</text>`);
+
+  const e = sonuclar[en_iyi];
+  $("modelIcerik").innerHTML = `
+    <div class="kutu"><b>🏆 En iyi model: ${en_iyi}</b><br>
+      Seçilme nedeni: F1 skoru en yüksek model (${e.f1.toFixed(4)}). Sınıflar dengesiz olduğu için F1'e bakıldı.
+      F1, hem yanlış alarmı (precision ${e.precision.toFixed(4)}) hem kaçan saldırıyı (recall ${e.recall.toFixed(4)}) birlikte ölçer.</div>
+    <div class="tablo"><table><tr><th>Model</th>${olcutler.map(o => `<th>${o}</th>`).join("")}</tr>${satirlar}</table></div>
+    <svg viewBox="0 0 800 325" role="img" aria-label="Model karşılaştırma grafiği">${cizim}</svg>
+    <p>Farklar görünsün diye grafik 0,80'den başlıyor.</p>`;
+}
+
+// 4) Geçmiş: arama, filtre, temizleme
+let gecmis = [];
+const kucult = m => m.toLocaleLowerCase("tr").replace(/ı/g, "i"); // UNION = union
+async function gecmisYukle() { gecmis = await istek("gecmis"); gecmisGoster(); }
+function gecmisGoster() {
+  const ara = kucult($("ara").value), tur = $("tur").value;
+  const liste = gecmis.filter(g => kucult(g.sorgu).includes(ara) &&
+    (tur === "hepsi" || g.saldiri === (tur === "saldiri")));
+  $("gecmisIcerik").innerHTML = liste.length
+    ? `<table><tr><th>Tarih</th><th>Sorgu</th><th>Sonuç</th><th>Güven</th><th>Tehlike</th></tr>` +
+      liste.map(g => `<tr><td>${g.tarih}</td><td><code>${guvenli(g.sorgu)}</code></td>
+        <td>${g.saldiri ? "🚨 Saldırı" : "✅ Normal"}</td><td>%${g.guven}</td><td>${g.tehlike}</td></tr>`).join("") + "</table>"
+    : "<p>Kayıt bulunamadı.</p>";
+}
+$("ara").oninput = $("tur").onchange = gecmisGoster;
+$("temizle").onclick = async () => {
+  if (!confirm("Tüm geçmiş silinsin mi?")) return;
+  try { await istek("gecmis", "DELETE"); await gecmisYukle(); }
+  catch (e) { $("gecmisIcerik").textContent = e.message; }
+};
+</script>
+</body>
+</html>
