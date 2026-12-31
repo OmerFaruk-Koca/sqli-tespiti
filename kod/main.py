@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime
@@ -7,6 +8,9 @@ import joblib
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+# Kod nereden başlatılırsa başlatılsın kendi klasöründe çalışsın
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 app = FastAPI(title="SQL Injection Tespiti")
 
@@ -116,3 +120,8 @@ def modeller():
 
 # Web arayüzü (bir sonraki adımda dolduracağız)
 app.mount("/", StaticFiles(directory="static", html=True, check_dir=False), name="static")
+
+# Dosya doğrudan çalıştırılınca sunucuyu aç
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8000)
